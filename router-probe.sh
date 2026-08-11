@@ -7,6 +7,31 @@ unset CDPATH ENV BASH_ENV
 umask 077
 
 say() { printf '%s\n' "$*"; }
+
+is_root() {
+    awk '$1 == "Uid:" { found = 1; root = ($2 == 0) } END { exit !(found && root) }' /proc/self/status 2>/dev/null
+}
+
+find_program() {
+    for directory in /bin /usr/bin /sbin /usr/sbin /opt/bin /opt/sbin /opt/usr/bin /opt/usr/sbin; do
+        if [ -x "$directory/$1" ]; then
+            printf '%s\n' "$directory/$1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_busybox_applet() {
+    for candidate in /bin/busybox /usr/bin/busybox /opt/bin/busybox; do
+        if [ -x "$candidate" ] && "$candidate" --list 2>/dev/null | grep -Fqx "$1"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 found_httpd=
 probe_ok=1
 
@@ -50,7 +75,7 @@ valid_netmask() {
 say 'Domain VPN UI prerequisite probe'
 say '--------------------------------'
 
-if [ "$(id -u 2>/dev/null)" = 0 ]; then
+if is_root; then
     say 'root: yes'
 else
     say 'root: no (installation requires root)'
@@ -78,18 +103,16 @@ say "lan_netmask: ${lan_mask:-unavailable}"
 valid_ipv4 "$lan_ip" || probe_ok=0
 valid_netmask "$lan_mask" || probe_ok=0
 
-if [ -x /bin/busybox ] && /bin/busybox httpd --help >/dev/null 2>&1; then
-    found_httpd=/bin/busybox
-elif [ -x /usr/bin/busybox ] && /usr/bin/busybox httpd --help >/dev/null 2>&1; then
-    found_httpd=/usr/bin/busybox
-elif [ -x /opt/bin/busybox ] && /opt/bin/busybox httpd --help >/dev/null 2>&1; then
-    found_httpd=/opt/bin/busybox
-fi
-if [ -n "$found_httpd" ]; then
+if found_httpd=$(find_busybox_applet httpd 2>/dev/null); then
     say "BusyBox httpd: yes ($found_httpd)"
 else
     say 'BusyBox httpd: no'
     probe_ok=0
+fi
+if [ -x /usr/sbin/httpd ]; then
+    say 'ASUS /usr/sbin/httpd: present but unsupported administration server (not used)'
+else
+    say 'ASUS /usr/sbin/httpd: not present'
 fi
 
 if [ -x /opt/bin/opkg ]; then
@@ -113,15 +136,17 @@ else
     probe_ok=0
 fi
 
-if { [ -n "$found_httpd" ] && "$found_httpd" hexdump --help >/dev/null 2>&1; } || command -v hexdump >/dev/null 2>&1; then
-    say 'CSRF entropy formatter: yes (hexdump)'
+if hexdump_busybox=$(find_busybox_applet hexdump 2>/dev/null); then
+    say "CSRF entropy formatter: yes ($hexdump_busybox hexdump)"
+elif hexdump_path=$(find_program hexdump 2>/dev/null); then
+    say "CSRF entropy formatter: yes ($hexdump_path)"
 else
     say 'CSRF entropy formatter: no'
     probe_ok=0
 fi
 for command_name in wget cksum; do
-    if command -v "$command_name" >/dev/null 2>&1; then
-        say "$command_name: yes"
+    if tool_path=$(find_program "$command_name" 2>/dev/null); then
+        say "$command_name: yes ($tool_path)"
     else
         say "$command_name: no (installation requires it)"
         probe_ok=0

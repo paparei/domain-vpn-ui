@@ -1,171 +1,253 @@
 # Domain VPN Routing UI
 
-## Architecture
+## Supported architecture
 
-This is a standalone, LAN-bound UI. It does not modify the ASUS administration UI, the existing routing script, or any cron entry.
+This project adds one authenticated **VPN > Domain VPN** page to the existing Asuswrt-Merlin administration UI. It does not run another HTTP server, open another TCP port, restart ASUS `httpd`, or change the router's administration-server configuration.
 
-- A dedicated firmware BusyBox `httpd` process binds only to the router LAN IPv4 address. The default TCP port is `8088`; set `DOMAIN_VPN_UI_PORT` during installation to choose another unprivileged port.
-- `www/index.html` is a single static HTML/CSS/JavaScript page.
-- `www/cgi-bin/domain-vpn.cgi` is the only API. It owns validation, duplicate removal, exact-line deletion, locking, atomic replacement, CSRF checks, JSON escaping, and a second LAN-source check.
-- The policy path is fixed at `/jffs/configs/domain_vpn_routing/policy_Blocked_domainlist` and must already be a safe regular file before installation.
-- Apply invokes only `/jffs/scripts/domain_vpn_routing.sh querypolicy all`.
-- Runtime state (PID, lock, CSRF token, and the generated origin) stays outside the web root under `/var/run/domain-vpn-ui`.
-- The service runs as root because the fixed Apply operation is expected to update privileged routing state. The attack surface is kept to one strictly parsed CGI, a LAN-only bind, and no command construction.
+The native path uses:
 
-`ponytail:` Running a web CGI as root is the ceiling for this minimal standalone version. Move Apply behind a least-privilege privileged broker, or use a verified authenticated ASUS/Merlin integration, before exposing more operations. Never expose this service through WAN, port forwarding, or a reverse proxy.
+- `native/domain-vpn-ui.asp` as a custom `userN.asp` page;
+- the firmware's authenticated `/start_apply.htm` endpoint;
+- only the fixed service action `start_domainvpnui`;
+- `/jffs/scripts/service-event` to dispatch only `start domainvpnui`;
+- `www/cgi-bin/domain-vpn.cgi --native-event` as the shared backend; and
+- `native.sh` for install, startup restoration, event dispatch, and removal.
 
-## Complete file tree
+The backend can modify only:
+
+```text
+/jffs/configs/domain_vpn_routing/policy_Blocked_domainlist
+```
+
+Apply invokes only:
+
+```text
+/jffs/scripts/domain_vpn_routing.sh querypolicy all
+```
+
+It never constructs a shell command, accepts a filesystem path, edits the routing script or cron, or changes generated VPN rules directly.
+
+The page inherits the ASUS administration login and same-origin protections. Keep **Web Access from WAN** disabled so the administration UI, including this page, remains LAN-only.
+
+## Files
 
 ```text
 domain-vpn-ui/
 ├── README.md
-├── router-probe.sh
-├── server.sh
-├── install.sh
-├── uninstall.sh
+├── native.sh
+├── native-probe.sh
 ├── self-check.sh
+├── native/
+│   └── domain-vpn-ui.asp
 └── www/
-    ├── index.html
     └── cgi-bin/
         └── domain-vpn.cgi
 ```
 
-## Router prerequisite discovery
+The repository also retains the earlier standalone files (`install.sh`, `uninstall.sh`, `server.sh`, `router-probe.sh`, and `www/index.html`). That architecture is unsupported on the tested RT-AX68U firmware; see **Legacy standalone blocker** below.
 
-Run the read-only probe over an SSH session before installation:
+## Safety behavior
 
-```sh
-chmod 700 router-probe.sh
-./router-probe.sh
+- Domain input is normalized to lowercase and validated server-side.
+- Domains must contain at least two labels and be at most 253 bytes.
+- Labels are 1–63 bytes and contain only lowercase letters, digits, and interior hyphens.
+- The final label must contain a letter.
+- Duplicate domains are removed.
+- Delete removes only an exact normalized line.
+- The policy is limited to 65,535 bytes and 2,000 normalized domains.
+- Policy changes use a PID-owned lock with stale-lock recovery.
+- Replacement uses a temporary file beside the policy and an atomic `mv` on the same filesystem.
+- Native requests use a one-time 64-character CSRF token rotated while holding the policy lock.
+- State responses include the submitted 10–20 digit request ID so the page accepts only the matching result.
+- The page renders domains with `textContent`, not `innerHTML`.
+- Menu changes are serialized with `/tmp/addonwebui.lock` and preserve other add-ons' entries.
+- Hook changes use exact marked blocks, shell syntax checks, `md5sum` concurrency checks, and rollback.
+- Installation does not alter the policy content. Only an explicit Add or Remove action does.
+
+Persistent installed files are limited to:
+
+```text
+/jffs/addons/domain-vpn-ui/native.sh
+/jffs/addons/domain-vpn-ui/backend.sh
+/jffs/addons/domain-vpn-ui/domain-vpn-ui.asp
+/jffs/addons/domain-vpn-ui/page-slot
 ```
 
-Installation is supported only when the probe confirms all of the following:
+Runtime state is limited to the selected `userN.asp` page and title, `/ext/domain-vpn-ui/state.json`, `/var/run/domain-vpn-ui/native-token`, and the shared runtime menu copy.
 
-1. The session is UID 0, JFFS is enabled, custom scripts are enabled, and `/jffs` is writable.
-2. `nvram` exposes valid `lan_ipaddr` and contiguous `lan_netmask` values.
-3. A firmware or Entware BusyBox binary with the `httpd` applet is available at `/bin/busybox`, `/usr/bin/busybox`, or `/opt/bin/busybox`.
-4. A `hexdump` applet/command is available for the 32-byte CSRF token. A standalone `hexdump` is not required when the selected BusyBox provides it.
-5. `wget` and `cksum` are available for the install-time CGI check and safe startup-file replacement.
-6. The existing routing script is a non-symlink executable file.
-7. The existing policy file is a non-symlink, readable, writable regular file. The installer never creates or empties this file.
-8. Entware status is reported via `/opt/bin/opkg`. Entware is optional; no package is installed by this project.
+## Local checks
 
-The probe checks `httpd --help` for applet availability but does not mutate the router. The installer then starts the server and performs an actual local GET of the CGI endpoint; a failed CGI check rolls the installation back.
-
-If no suitable BusyBox `httpd` is present, stop. Do not install a package or alter the router merely to satisfy this version; select and verify a lightweight server first.
-
-## Local self-check
-
-Run the production CGI's isolated, filesystem-only check before transfer and again after any local edit:
+Run these from the `domain-vpn-ui` directory in a POSIX shell, such as Git Bash:
 
 ```sh
-./domain-vpn-ui/self-check.sh
+set -e
+sh -n native.sh
+sh -n native-probe.sh
+sh -n www/cgi-bin/domain-vpn.cgi
+sh self-check.sh
+sh www/cgi-bin/domain-vpn.cgi --native-self-check
+sh native.sh self-check
 ```
 
-It tests lowercase normalization, duplicate removal, invalid-domain rejection, exact-line deletion, and atomic policy replacement. It never uses the fixed `/jffs` paths unless the CGI is run without its explicit `--self-check` argument.
+Expected successful output includes:
 
-## Install on the router
+```text
+self-check: ok
+native UI: CSRF validation failed
+native self-check: ok
+lifecycle self-check: ok
+```
 
-The following assumes Windows OpenSSH, an SSH-enabled router, and a router LAN address of `192.168.50.1`. Replace that address and the SSH account as needed. Run the copy command from the directory containing `domain-vpn-ui/`:
+The CSRF failure line is intentional: the native self-check replays an expired one-time token and requires rejection.
+
+## Read-only router probe
+
+The current `native-probe.sh` must pass on the target router immediately before every installation. An earlier probe result is not sufficient after changing the bundle.
+
+The probe is read-only. It checks:
+
+- UID 0 and enabled writable JFFS scripts;
+- Merlin's `am_addons` support;
+- a safe `/www/user` target below `/tmp`;
+- an unused `user1.asp` through `user20.asp` slot with no title collision;
+- one supported VPN menu block with no Domain VPN conflict;
+- a safe runtime menu and shared WebUI lock;
+- `/start_apply.htm`, `amng_custom`, and custom-settings firmware support;
+- `/sbin/rc` service-event dispatch support;
+- executable, newline-terminated, shell-parseable, conflict-free hooks;
+- an unused install prefix and custom-settings namespace;
+- safe existing policy and routing-script files; and
+- `md5sum`, `mount`, `umount`, `flock`, and `hexdump` (standalone or BusyBox applet).
+
+Temporary files are allocated internally with `mkdir` and `/dev/urandom` hex suffixes; `mktemp` is not required because some firmware builds lack it.
+
+The probe does not edit JFFS, hooks, settings, menus, the policy, routing rules, or cron.
+
+## Upload and probe
+
+The examples assume Windows OpenSSH, SSH port `22`, router address `192.168.50.1`, and account `admin`. Run the upload from the directory containing `domain-vpn-ui`:
 
 ```powershell
-scp -r .\domain-vpn-ui admin@192.168.50.1:/tmp/
-ssh admin@192.168.50.1 "chmod 700 /tmp/domain-vpn-ui/*.sh && /tmp/domain-vpn-ui/router-probe.sh"
-ssh admin@192.168.50.1 "DOMAIN_VPN_UI_PORT=8088 /tmp/domain-vpn-ui/install.sh --confirm"
+scp -O -P 22 -r .\domain-vpn-ui admin@192.168.50.1:/tmp/
 ```
 
-The installer:
+`-O` forces legacy SCP because this router references a missing `/opt/libexec/sftp-server`. It does not change the router's SSH configuration.
 
-- stages the server and web files under `/jffs/addons/domain-vpn-ui`;
-- starts the root-owned, LAN-address-bound server;
-- verifies `GET /cgi-bin/domain-vpn.cgi` locally with `wget`;
-- atomically adds one marked block to `/jffs/scripts/services-start`; and
-- rolls back the add-on and running process if verification or startup-file replacement fails.
-
-If `/jffs/scripts/services-start` already exists, it must be a regular executable non-symlink file. If it does not exist, the installer creates an executable file containing the managed block. The installer refuses an existing add-on or any pre-existing `domain-vpn-ui` startup reference; use the uninstaller before reinstalling.
-
-For a different port, use the same value in the install command and URL, for example:
-
-```sh
-DOMAIN_VPN_UI_PORT=8090 /tmp/domain-vpn-ui/install.sh --confirm
-```
-
-Do not create the policy file manually for this UI. Restore or initialize it through the existing Domain VPN Routing setup first, then rerun the probe.
-
-## Open the UI
-
-Get the exact URL from the router:
-
-```sh
-LAN_IP=$(nvram get lan_ipaddr)
-printf 'http://%s:8088/\n' "$LAN_IP"
-```
-
-Open that numeric LAN URL from a client on the same LAN subnet. Do not use the WAN address, a port-forwarded address, a guest/Wi-Fi-isolated network, or a hostname that produces a different `Host` header. The page and CGI both enforce the expected LAN origin and source subnet.
-
-A direct read-only API check from a Windows LAN client is optional:
+Make only the required uploaded scripts executable, then run the read-only probe:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing http://192.168.50.1:8088/cgi-bin/domain-vpn.cgi
+ssh -p 22 admin@192.168.50.1 "chmod 700 /tmp/domain-vpn-ui/native.sh /tmp/domain-vpn-ui/native-probe.sh /tmp/domain-vpn-ui/www/cgi-bin/domain-vpn.cgi && sh /tmp/domain-vpn-ui/native-probe.sh"
 ```
 
-A successful response contains JSON with `ok: true`, a 64-character CSRF token, and the normalized domain list. The browser page uses that token for all mutations.
+Stop unless the final line is exactly:
 
-## Behavioral verification
+```text
+Result: native WebUI prerequisites passed.
+```
 
-Before changing the policy through the UI, record the routing script and scheduled jobs:
+A failed probe is the stopping point. Remove only the temporary upload; do not run an installer or uninstaller:
+
+```powershell
+ssh -p 22 admin@192.168.50.1 "rm -rf /tmp/domain-vpn-ui"
+```
+
+## Install
+
+Before installation, record the routing-script and cron state:
+
+```powershell
+ssh -p 22 admin@192.168.50.1 "md5sum /jffs/scripts/domain_vpn_routing.sh > /tmp/domain-vpn-ui-routing.before && cru l > /tmp/domain-vpn-ui-cron.before 2>/dev/null"
+```
+
+Only after the current native probe passes, install with:
+
+```powershell
+ssh -p 22 admin@192.168.50.1 "/tmp/domain-vpn-ui/native.sh install --confirm"
+```
+
+The installer runs syntax and native backend checks again, reruns the probe, stages files on JFFS, registers and verifies the runtime page, then atomically updates `service-event` and `services-start`. If a later step fails, it restores any committed hook, menu, page, and installed-file changes. It never restarts `httpd`.
+
+Successful output ends with:
+
+```text
+Installed and verified the native authenticated Domain VPN UI.
+Open the router administration UI, then select VPN > Domain VPN.
+The policy content, routing script, generated rules, and cron configuration were not modified.
+```
+
+## Use and verify
+
+Sign in to the normal router administration UI from the LAN and open **VPN > Domain VPN**.
+
+Verify:
+
+1. **Reload** displays the current normalized policy.
+2. **Add** converts `Example.COM` to `example.com` and does not duplicate it.
+3. Invalid values such as `bad_domain`, URLs, and IP addresses are rejected.
+4. **Remove** deletes only the selected exact domain after confirmation.
+5. **Apply** asks for confirmation and invokes only the existing `querypolicy all` operation.
+
+Inspect native registration and state over SSH:
 
 ```sh
-POLICY=/jffs/configs/domain_vpn_routing/policy_Blocked_domainlist
-ROUTING=/jffs/scripts/domain_vpn_routing.sh
-ROUTING_BEFORE=$(cksum "$ROUTING")
-CRON_BEFORE=$(cru l 2>/dev/null || true)
-printf 'routing: %s\n' "$ROUTING_BEFORE"
-printf 'cron:\n%s\n' "$CRON_BEFORE"
+cat /jffs/addons/domain-vpn-ui/page-slot
+WEB_ROOT=$(readlink /www/user)
+cat "$WEB_ROOT/domain-vpn-ui/state.json"
+grep -F 'Domain VPN' /tmp/menuTree.js
+grep -F 'domain-vpn-ui-native' /jffs/scripts/service-event /jffs/scripts/services-start
 ```
 
-Then verify each operation from the UI:
-
-1. **Read:** the displayed list matches the existing policy, normalized to lowercase.
-2. **Add:** enter `Example.COM`; the result is `example.com`. Adding it again does not create a duplicate.
-3. **Reject:** try `bad_domain`, a URL, or an IP address; the server rejects it.
-4. **Delete:** remove one entry and confirm that only that exact normalized line is removed.
-5. **Save:** save the displayed list and confirm the response says the list was committed.
-6. **Apply:** click **Apply routing policy**, confirm the prompt, and require the success response. This runs only `/jffs/scripts/domain_vpn_routing.sh querypolicy all`.
-
-After the test, verify that only an explicit policy mutation changed the policy file and that the routing script and cron output are unchanged:
+After UI testing, verify that the routing script and cron are unchanged:
 
 ```sh
-[ "$ROUTING_BEFORE" = "$(cksum "$ROUTING")" ] || echo 'ERROR: routing script changed'
-CRON_AFTER=$(cru l 2>/dev/null || true)
-[ "$CRON_BEFORE" = "$CRON_AFTER" ] || echo 'ERROR: cron configuration changed'
-printf 'startup references:\n'
-grep -F 'domain-vpn-ui' /jffs/scripts/services-start
+ROUTING_AFTER=$(md5sum /jffs/scripts/domain_vpn_routing.sh)
+ROUTING_BEFORE=$(cat /tmp/domain-vpn-ui-routing.before)
+[ "$ROUTING_AFTER" = "$ROUTING_BEFORE" ] || echo 'ERROR: routing script changed'
+cru l > /tmp/domain-vpn-ui-cron.after 2>/dev/null
+CRON_BEFORE=$(md5sum /tmp/domain-vpn-ui-cron.before | awk '{print $1}')
+CRON_AFTER=$(md5sum /tmp/domain-vpn-ui-cron.after | awk '{print $1}')
+[ "$CRON_AFTER" = "$CRON_BEFORE" ] || echo 'ERROR: cron configuration changed'
 ```
 
-The existing 15-minute job remains the only scheduled job. This UI does not create full-tunnel rules, edit generated VPN rules, or rewrite the routing script. Confirm the actual VPN behavior using the existing routing script's normal logs and routing checks on the router.
+The UI does not create a second schedule. The existing 15-minute Domain VPN Routing job remains responsible for its normal scheduled behavior.
 
-For reboot persistence, reboot only during a maintenance window, then open the same URL after the router finishes booting. The marked `services-start` block starts the UI; it does not invoke the routing script or add a second cron job.
+At boot, the exact marked `services-start` block invokes `native.sh start`. This restores the page, state, and menu only; it does not apply policy or create routing rules.
 
 ## Uninstall
 
-Keep a copy of the bundle on `/tmp` or transfer it again, then run:
+Run the installed lifecycle manager:
 
 ```sh
-/tmp/domain-vpn-ui/uninstall.sh --confirm
+/jffs/addons/domain-vpn-ui/native.sh uninstall --confirm
 ```
 
-The uninstaller stops the managed server, removes only the exact marked startup block, and deletes only `/jffs/addons/domain-vpn-ui` and `/var/run/domain-vpn-ui`. It preserves the policy file, `/jffs/scripts/domain_vpn_routing.sh`, cron configuration, and generated VPN rules. It refuses to edit an ambiguous or concurrently changed startup file.
+The uninstaller removes only:
 
-## Safety boundary
+- its exact marked blocks from `service-event` and `services-start`;
+- its exact VPN menu entry;
+- its selected runtime page and title;
+- its token and state files;
+- all `domainvpnui_` custom-setting keys; and
+- the four owned files under `/jffs/addons/domain-vpn-ui`.
 
-The installer may add only this add-on directory and one marked startup block in `/jffs/scripts/services-start`. It must not edit:
+It refuses ambiguous marker blocks, unexpected files, symlinks, or concurrent hook/settings changes. Rollback restores committed changes if later cleanup fails. The policy, routing script, generated VPN rules, cron jobs, unrelated hook content, unrelated menu entries, and unrelated settings are preserved.
 
-- `/jffs/scripts/domain_vpn_routing.sh`
-- cron jobs
-- generated VPN rules
-- any Domain VPN Routing configuration other than the policy list after an explicit UI mutation
+Verify removal:
 
-The API accepts only fixed actions and fixed paths. Domain input is validated server-side, normalized to lowercase, deduplicated, and bounded. Writes use a lock and same-filesystem atomic replacement. Never expose this service through WAN, port forwarding, or a reverse proxy; LAN reachability is the only access control in this standalone version.
+```sh
+[ ! -e /jffs/addons/domain-vpn-ui ] || echo 'ERROR: add-on directory remains'
+! grep -F 'domain-vpn-ui-native' /jffs/scripts/service-event /jffs/scripts/services-start
+! grep -F 'Domain VPN' /tmp/menuTree.js
+```
 
-ASUS administration-menu integration is deliberately deferred until the standalone file and routing behavior has been tested on the target router.
+The temporary upload may then be removed:
+
+```sh
+rm -rf /tmp/domain-vpn-ui
+```
+
+## Legacy standalone blocker
+
+The earlier standalone design requires a BusyBox `httpd` applet and `cksum`. ASUSWRT-Merlin RT-AX68U `3004.388.12_0` provides neither, and Entware is absent. `/usr/sbin/httpd` is the proprietary ASUS administration server and must never be restarted, repointed, or treated as arbitrary shell-CGI support.
+
+Therefore `install.sh` is unsupported on this tested router. Do not install a package merely to satisfy it. Use the native authenticated workflow above only after the current `native-probe.sh` passes.

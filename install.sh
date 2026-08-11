@@ -1,6 +1,6 @@
 #!/bin/sh
 
-PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin
 LC_ALL=C
 export PATH LC_ALL
 unset CDPATH ENV BASH_ENV http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
@@ -36,7 +36,7 @@ usage() {
     usage >&2
     exit 2
 }
-[ "$(id -u 2>/dev/null)" = 0 ] || {
+awk '$1 == "Uid:" { found = 1; root = ($2 == 0) } END { exit !(found && root) }' /proc/self/status 2>/dev/null || {
     printf '%s\n' 'install: root privileges are required' >&2
     exit 1
 }
@@ -65,7 +65,11 @@ esac
     exit 1
 }
 for command_name in wget cksum; do
-    command -v "$command_name" >/dev/null 2>&1 || {
+    found=
+    for directory in /bin /usr/bin /sbin /usr/sbin /opt/bin /opt/sbin /opt/usr/bin /opt/usr/sbin; do
+        [ ! -x "$directory/$command_name" ] || { found=1; break; }
+    done
+    [ -n "$found" ] || {
         printf 'install: required command is unavailable: %s\n' "$command_name" >&2
         exit 1
     }
