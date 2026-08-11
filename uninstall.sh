@@ -1,6 +1,6 @@
 #!/bin/sh
 
-PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin
 LC_ALL=C
 export PATH LC_ALL
 unset CDPATH ENV BASH_ENV
@@ -24,7 +24,7 @@ trap 'cleanup; exit 1' 1 2 15
     printf '%s\n' "Usage: $0 --confirm" >&2
     exit 2
 }
-[ "$(id -u 2>/dev/null)" = 0 ] || {
+awk '$1 == "Uid:" { found = 1; root = ($2 == 0) } END { exit !(found && root) }' /proc/self/status 2>/dev/null || {
     printf '%s\n' 'uninstall: root privileges are required' >&2
     exit 1
 }
@@ -34,7 +34,11 @@ if [ -e "$START_SCRIPT" ] || [ -L "$START_SCRIPT" ]; then
         printf 'uninstall: %s must be a non-symlink regular file\n' "$START_SCRIPT" >&2
         exit 1
     }
-    command -v cksum >/dev/null 2>&1 || {
+    cksum_found=
+    for directory in /bin /usr/bin /sbin /usr/sbin /opt/bin /opt/sbin /opt/usr/bin /opt/usr/sbin; do
+        [ ! -x "$directory/cksum" ] || { cksum_found=1; break; }
+    done
+    [ -n "$cksum_found" ] || {
         printf '%s\n' 'uninstall: cksum is required for safe startup-file editing' >&2
         exit 1
     }

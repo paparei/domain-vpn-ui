@@ -1,6 +1,6 @@
 #!/bin/sh
 
-PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin
 LC_ALL=C
 export PATH LC_ALL
 unset CDPATH ENV BASH_ENV
@@ -14,6 +14,30 @@ TOKEN_FILE=$RUN_DIR/csrf-token
 ORIGIN_FILE=$RUN_DIR/origin
 ORIGIN_TMP=
 HTTPD=
+
+is_root() {
+    awk '$1 == "Uid:" { found = 1; root = ($2 == 0) } END { exit !(found && root) }' /proc/self/status 2>/dev/null
+}
+
+find_program() {
+    for directory in /bin /usr/bin /sbin /usr/sbin /opt/bin /opt/sbin /opt/usr/bin /opt/usr/sbin; do
+        if [ -x "$directory/$1" ]; then
+            printf '%s\n' "$directory/$1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_busybox_applet() {
+    for candidate in /bin/busybox /usr/bin/busybox /opt/bin/busybox; do
+        if [ -x "$candidate" ] && "$candidate" --list 2>/dev/null | grep -Fqx "$1"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
 valid_ipv4() {
     case $1 in
@@ -29,13 +53,7 @@ valid_ipv4() {
 }
 
 find_httpd() {
-    for candidate in /bin/busybox /usr/bin/busybox /opt/bin/busybox; do
-        if [ -x "$candidate" ] && "$candidate" httpd --help >/dev/null 2>&1; then
-            printf '%s\n' "$candidate"
-            return 0
-        fi
-    done
-    return 1
+    find_busybox_applet httpd
 }
 
 pid_value() {
@@ -55,10 +73,12 @@ owns_pid() {
 
 make_token() {
     token_tmp=$(mktemp "$RUN_DIR/csrf-token.XXXXXX") || return 1
-    if [ -n "$HTTPD" ] && "$HTTPD" hexdump --help >/dev/null 2>&1; then
-        token=$("$HTTPD" hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null) || token=
-    elif command -v hexdump >/dev/null 2>&1; then
-        token=$(hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null) || token=
+    hexdump_busybox=$(find_busybox_applet hexdump 2>/dev/null) || hexdump_busybox=
+    hexdump_program=$(find_program hexdump 2>/dev/null) || hexdump_program=
+    if [ -n "$hexdump_busybox" ]; then
+        token=$("$hexdump_busybox" hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null) || token=
+    elif [ -n "$hexdump_program" ]; then
+        token=$("$hexdump_program" -v -n 32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null) || token=
     else
         token=
     fi
@@ -80,7 +100,7 @@ write_origin() {
 }
 
 start_server() {
-    [ "$(id -u 2>/dev/null)" = 0 ] || {
+    is_root || {
         printf '%s\n' 'server: root privileges are required' >&2
         return 1
     }
@@ -155,7 +175,11 @@ start_server() {
 }
 
 requests_active() {
-    [ -d "$RUN_DIR/policy.lock" ] || find "$RUN_DIR" -name 'request.*' -type d 2>/dev/null | grep -q .
+    [ -d "$RUN_DIR/policy.lock" ] && return 0
+    for request_dir in "$RUN_DIR"/request.*; do
+        [ ! -d "$request_dir" ] || return 0
+    done
+    return 1
 }
 
 wait_for_requests() {
