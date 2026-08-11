@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'">
+<title>Domain VPN Routing</title>
+<style>
+:root {
+    color-scheme: light dark;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --text: #17212b;
+    --muted: #5d6a75;
+    --line: #d8dee4;
+    --accent: #1769aa;
+    --accent-strong: #0e4f83;
+    --on-accent: #ffffff;
+    --danger: #a52626;
+    --danger-bg: #fff0f0;
+    --ok: #176b42;
+    --ok-bg: #edf9f2;
+    --focus: #f0a000;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #12171b;
+        --panel: #1c242a;
+        --text: #edf2f5;
+        --muted: #b2bec7;
+        --line: #3a464f;
+        --accent: #73baf0;
+        --accent-strong: #a9d8fa;
+        --on-accent: #07131c;
+        --danger: #ff9b9b;
+        --danger-bg: #3a2020;
+        --ok: #8fe0b2;
+        --ok-bg: #173326;
+        --focus: #ffd166;
+    }
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    min-width: 18rem;
+    background: var(--bg);
+    color: var(--text);
+    font: 1rem/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+main {
+    width: min(46rem, calc(100% - 2rem));
+    margin: 3rem auto;
+}
+header { margin-bottom: 1.5rem; }
+h1 { margin: 0 0 .35rem; font-size: clamp(1.65rem, 5vw, 2.25rem); line-height: 1.15; }
+h2 { margin: 0; font-size: 1.15rem; }
+p { margin: .5rem 0; }
+.subtle, .hint, footer { color: var(--muted); }
+.card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: .75rem;
+    padding: 1.25rem;
+    box-shadow: 0 .2rem .8rem rgb(0 0 0 / 7%);
+}
+label { display: block; margin-bottom: .35rem; font-weight: 650; }
+.add-row { display: flex; gap: .6rem; }
+input {
+    min-width: 0;
+    flex: 1;
+    border: 1px solid var(--line);
+    border-radius: .45rem;
+    background: var(--panel);
+    color: var(--text);
+    padding: .65rem .75rem;
+    font: inherit;
+}
+button {
+    border: 1px solid var(--line);
+    border-radius: .45rem;
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    font: inherit;
+    font-weight: 650;
+    padding: .62rem .85rem;
+}
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
+button:focus-visible, input:focus-visible { outline: .2rem solid var(--focus); outline-offset: .15rem; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+button.primary:hover:not(:disabled) { border-color: var(--accent-strong); background: var(--accent-strong); color: var(--on-accent); }
+button.danger { color: var(--danger); }
+button:disabled { cursor: wait; opacity: .55; }
+.hint { font-size: .9rem; }
+.toolbar {
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    gap: .75rem;
+    justify-content: space-between;
+    margin-top: 1.5rem;
+    padding-bottom: .7rem;
+}
+#count { color: var(--muted); font-size: .9rem; font-weight: 400; }
+ol {
+    list-style: none;
+    margin: .25rem 0 0;
+    max-height: 27rem;
+    overflow: auto;
+    padding: 0;
+}
+li {
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    gap: .75rem;
+    justify-content: space-between;
+    padding: .65rem .1rem;
+}
+li code { overflow-wrap: anywhere; }
+.empty { color: var(--muted); padding: 1rem .1rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.25rem; }
+#status, #error { border-radius: .45rem; margin-top: 1rem; padding: .65rem .75rem; }
+#error { background: var(--danger-bg); color: var(--danger); }
+#status { background: var(--ok-bg); color: var(--ok); }
+[hidden] { display: none !important; }
+footer { font-size: .82rem; margin-top: 1rem; }
+@media (max-width: 30rem) {
+    .add-row { align-items: stretch; flex-direction: column; }
+    .add-row button { width: 100%; }
+}
+</style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Domain VPN Routing</h1>
+        <p class="subtle">Manage the existing blocked-domain policy on this router. This page is LAN-only.</p>
+    </header>
+
+    <section class="card" aria-labelledby="policy-heading">
+        <form id="add-form" novalidate>
+            <label for="domain-input">Add a domain</label>
+            <div class="add-row">
+                <input id="domain-input" name="domain" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="253" placeholder="example.com" required>
+                <button type="submit">Add domain</button>
+            </div>
+            <p class="hint">Use a hostname only, such as <code>example.com</code>. URLs, wildcards, IP addresses, and underscores are rejected.</p>
+        </form>
+
+        <div class="toolbar">
+            <h2 id="policy-heading">Blocked domains <span id="count">(loading)</span></h2>
+            <button id="reload" type="button">Reload</button>
+        </div>
+        <div id="error" role="alert" hidden></div>
+        <ol id="domain-list" aria-live="polite"></ol>
+        <p id="empty" class="empty" hidden>No domains are configured.</p>
+
+        <div class="actions">
+            <button id="save" type="button">Save list</button>
+            <button id="apply" class="primary" type="button">Apply routing policy</button>
+        </div>
+        <p id="status" role="status" aria-live="polite" hidden></p>
+    </section>
+    <footer>Apply runs the existing fixed routing command; it does not create tunnel rules or change the scheduled job.</footer>
+</main>
+
+<script>
+'use strict';
+
+// ponytail: BusyBox cannot add frame headers to static files; move the page behind a header-capable ASUS integration if framing policy must not depend on JavaScript.
+if (window.top !== window.self) {
+    document.documentElement.replaceChildren();
+    throw new Error('Framing is not allowed.');
+}
+
+const API = 'cgi-bin/domain-vpn.cgi';
+const state = { csrf: '', domains: [], busy: false };
+const form = document.getElementById('add-form');
+const add = form.querySelector('button[type="submit"]');
+const input = document.getElementById('domain-input');
+const list = document.getElementById('domain-list');
+const empty = document.getElementById('empty');
+const count = document.getElementById('count');
+const error = document.getElementById('error');
+const status = document.getElementById('status');
+const reload = document.getElementById('reload');
+const save = document.getElementById('save');
+const apply = document.getElementById('apply');
+
+function showError(message) {
+    error.textContent = message;
+    error.hidden = !message;
+    status.hidden = true;
+}
+
+function showStatus(message) {
+    status.textContent = message;
+    status.hidden = !message;
+    error.hidden = true;
+}
+
+function render() {
+    list.replaceChildren();
+    count.textContent = `(${state.domains.length})`;
+    empty.hidden = state.domains.length !== 0;
+    state.domains.forEach((domain) => {
+        const item = document.createElement('li');
+        const name = document.createElement('code');
+        const remove = document.createElement('button');
+        name.textContent = domain;
+        remove.type = 'button';
+        remove.className = 'danger';
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', `Remove ${domain}`);
+        remove.addEventListener('click', () => removeDomain(domain));
+        item.append(name, remove);
+        list.append(item);
+    });
+}
+
+function setBusy(busy) {
+    state.busy = busy;
+    [input, add, reload, save, apply, ...list.querySelectorAll('button')].forEach((control) => {
+        control.disabled = busy;
+    });
+}
+
+async function request(method, fields) {
+    const options = { method, cache: 'no-store', credentials: 'same-origin', headers: {} };
+    if (method === 'POST') {
+        options.headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        options.body = new URLSearchParams({ csrf: state.csrf, ...fields });
+    }
+    const response = await fetch(API, options);
+    let result;
+    try {
+        result = await response.json();
+    } catch (_) {
+        throw new Error(`The router returned HTTP ${response.status}.`);
+    }
+    if (!response.ok || !result || result.ok !== true) {
+        throw new Error(result && typeof result.error === 'string' ? result.error : `The router returned HTTP ${response.status}.`);
+    }
+    if (!Array.isArray(result.domains) || result.domains.some((domain) => typeof domain !== 'string')) {
+        throw new Error('The router returned an invalid domain list.');
+    }
+    state.csrf = typeof result.csrf === 'string' ? result.csrf : state.csrf;
+    state.domains = result.domains.slice();
+    render();
+    return result;
+}
+
+async function run(task) {
+    if (state.busy) return;
+    setBusy(true);
+    showError('');
+    try {
+        const result = await task();
+        showStatus(typeof result.message === 'string' && result.message ? result.message : 'Done.');
+    } catch (reason) {
+        showError(reason instanceof Error ? reason.message : 'Request failed.');
+    } finally {
+        setBusy(false);
+    }
+}
+
+async function removeDomain(domain) {
+    if (window.confirm(`Remove ${domain}?`)) {
+        await run(() => request('POST', { action: 'delete', domain }));
+    }
+}
+
+form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const domain = input.value.trim();
+    if (!domain) {
+        showError('Enter a domain.');
+        input.focus();
+        return;
+    }
+    run(async () => {
+        const result = await request('POST', { action: 'add', domain });
+        input.value = '';
+        input.focus();
+        return result;
+    });
+});
+
+reload.addEventListener('click', () => run(() => request('GET')));
+save.addEventListener('click', () => run(() => request('POST', { action: 'save', domains: state.domains.join('\n') })));
+apply.addEventListener('click', () => {
+    if (window.confirm('Apply the existing routing policy now?')) {
+        run(() => request('POST', { action: 'apply' }));
+    }
+});
+
+run(() => request('GET'));
+</script>
+</body>
+</html>
